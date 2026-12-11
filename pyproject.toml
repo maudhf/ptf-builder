@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ptf-builder"
+version = "0.1.0"
+description = "Building pedotransfer functions using multi-objective optimization"
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+
+authors = [
+    {name = "Maud Hassenfratz"},
+]
+
+keywords = [
+    "pedotransfer functions",
+    "soil science",
+    "machine learning",
+    "multi-objective optimization",
+    "feature selection",
+    "missing data",
+]
+
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+dependencies = [
+    "numpy>=2.4.6",
+    "pandas>=2.3.3",
+    "scikit-learn>=1.8",
+    "optuna>=4.8",
+    "joblib>=1.5.3",
+]
+
+[project.optional-dependencies]
+lightgbm = ["lightgbm>=4.6"]
+skops = ["skops>=0.16.0"]
+
+[project.urls]
+Repository = "https://github.com/maudhf/ptf-builder"
+Documentation = "https://github.com/maudhf/ptf-builder/blob/main/API.md"
+Issues = "https://github.com/maudhf/ptf-builder/issues"
+
+[tool.setuptools]
+packages = ["ptf_builder"]

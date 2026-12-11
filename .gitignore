@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Tutorial outputs
+/examples/ptfs.joblib
+/examples/search/
+/ptfs.joblib
+/search/
+
+# Local files
+.DS_Store
+.Rhistory
