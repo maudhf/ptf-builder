@@ -13,14 +13,12 @@
 
 ## 📖 Documentation and tutorials
 
-Start with the Quickstart below, explore the [tutorial](examples/tutorial.ipynb) for a complete example, or refer to the [API documentation](API.md).
+Start with the Quickstart below, explore the [tutorial](https://github.com/maudhf/ptf-builder/blob/main/examples/tutorial.ipynb) for a complete example, or refer to the [API documentation](https://github.com/maudhf/ptf-builder/blob/main/API.md).
 
 ## 🛠 Installation
 
-From the repository root:
-
 ```bash
-pip install .
+pip install ptf-builder
 ```
 
 ## ⚡ Quickstart
@@ -62,7 +60,7 @@ ptf.save_portfolio(ptfs, "ptfs.joblib")
 
 PTF-builder supports Extra Trees, Random Forest and LightGBM, as well as your own scikit-learn models and pipelines.
 
-Portfolios can be saved in either Joblib or Skops format. See the [API documentation](API.md) for security and compatibility considerations.
+Portfolios can be saved in either Joblib or Skops format. See the [API documentation](https://github.com/maudhf/ptf-builder/blob/main/API.md) for security and compatibility considerations.
 
 
 ### Using a fitted portfolio
@@ -101,4 +99,4 @@ python -m pytest tests/
 
 ## License
 
-PTF-builder is licensed under the GNU General Public License version 3 (GPL-3.0-only). See [LICENSE](LICENSE).
+PTF-builder is licensed under the GNU General Public License version 3 (GPL-3.0-only). See [LICENSE](https://github.com/maudhf/ptf-builder/blob/main/LICENSE).

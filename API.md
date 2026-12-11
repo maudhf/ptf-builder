@@ -222,16 +222,16 @@ Portfolios can be saved in two formats:
 | Joblib (`.joblib`) | Saving and loading models from trusted sources. |
 | Skops (`.skops`) | Sharing models with additional security checks when loading. |
 
-Skops is optional. From the repository root, install it with:
+Skops is optional. Install it with:
 
 ```bash
-pip install ".[skops]"
+pip install "ptf-builder[skops]"
 ```
 
 To install both LightGBM and Skops:
 
 ```bash
-pip install ".[lightgbm,skops]"
+pip install "ptf-builder[lightgbm,skops]"
 ```
 
 ### save_portfolio
@@ -549,10 +549,10 @@ Custom learners must be compatible with scikit-learn and handle missing values w
 
 To choose another built-in learner, use `learner="random_forest"` or `learner="lightgbm"` in `search_ptfs` or `evaluate_candidate`.
 
-LightGBM is optional. From the local repository root, install it with:
+LightGBM is optional. Install it with:
 
 ```sh
-pip install ".[lightgbm]"
+pip install "ptf-builder[lightgbm]"
 ```
 
 ### Hyperparameter spaces
