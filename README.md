@@ -1,3 +1,8 @@
+[![PyPI](https://img.shields.io/pypi/v/ptf-builder)](https://pypi.org/project/ptf-builder/)
+[![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14-blue)](https://www.python.org/)
+[![Tests](https://github.com/maudhf/ptf-builder/actions/workflows/tests.yml/badge.svg)](https://github.com/maudhf/ptf-builder/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0--only-blue)](https://github.com/maudhf/ptf-builder/blob/main/LICENSE)
+
 # PTF-builder: Building pedotransfer functions
 
 > PTF-builder is a Python package for building pedotransfer functions (PTFs) from soil data using multi-objective optimization.
