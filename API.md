@@ -112,7 +112,7 @@ finalize_ptfs(
 | --- | --- | --- |
 | `train_set` | Required | Same training DataFrame as used in the search, with identical row order. |
 | `studies` | Required | Complete studies returned by `search_ptfs`, with identical search settings except for the search seed. |
-| `hpo_trials` | `None` | Number of tuning trials per initial Pareto configuration, including the best hyperparameters from the search. Use a nonnegative integer; `0` skips retuning. Ignored if the hyperparameter space is empty.|
+| `hpo_trials` | `None` | Number of tuning trials per initial Pareto configuration, including the best hyperparameters from the search. Use a nonnegative integer; `0` skips retuning. Ignored if the hyperparameter space is empty. |
 | `tuning_seed` | `0` | Seed for hyperparameter tuning (`None` leaves it unseeded). |
 | `learner` | `None` | Inferred from the studies for built-in learners. For custom learners, supply the original estimator or pipeline. |
 | `n_startup_trials` | `20` | Number of initial random trials. |
@@ -145,17 +145,17 @@ A dictionary with:
 | Key | Contents |
 | --- | --- |
 | `portfolio` | Final PTF table. |
-| `models` | Fitted models keyed by PTF ID. |
+| `models` | Fitted models. |
 | `inputs` | Search settings. |
 | `studies` | Study names and seeds. |
 | `tuning` | Retuning settings, or `None`. |
 | `train_groups` | Training group IDs, or `None`. |
 
-The portfolio table contains :
+The portfolio table contains:
 
 | Columns | Meaning |
 | --- | --- |
-| `candidate_id`, `target`, `learner` | PTF identifier, target and learning algorithm. |
+| `target`, `learner` | Target and learning algorithm. |
 | `predictors`, `p`, `A_train` | Predictor configuration, count and availability. |
 | `RMSE_mo`, `mo_params` | CV RMSE and hyperparameters from the search. |
 | `RMSE_cv`, `best_params` | Final CV RMSE and selected hyperparameters. |
@@ -163,7 +163,6 @@ The portfolio table contains :
 | `tuning_trials`, `tuning_best_trial` | Hyperparameter tuning results. |
 
 With `return_evaluated=True`, returns `(ptfs, evaluated)`, where `evaluated` contains all initial Pareto configurations and an `in_final_portfolio` column. Only final portfolio members are fitted.
-PTF IDs are provisional until test evaluation. When comparing tables before and after test evaluation, match PTFs by predictor configuration rather than ID.
 
 ### evaluate_test
 
@@ -191,17 +190,16 @@ Provide the unevaluated dictionary from `finalize_ptfs` and a test set with obse
 
 **Returns**
 
-A new dictionary sharing the fitted models. The portfolio table has five additional columns:
+A new dictionary sharing the fitted models. The portfolio table has the following additional columns:
 
 | Column | Meaning |
 | --- | --- |
+| `candidate_id` | PTF identifier assigned in order of increasing test RMSE. |
 | `RMSE_test` | Test RMSE. |
 | `Bias_test` | Mean prediction minus observation. |
 | `R2_test` | Coefficient of determination (R²). |
 | `n_rows` | Number of test observations. |
 | `n_independent_units` | Number of groups, or rows if no groups are declared. |
-
-PTFs are numbered by increasing test RMSE (`PTF01`, `PTF02`, …). Exact ties favour fewer predictors, higher training availability, then the lexicographically sorted predictor names. This ranking describes performance on the test set and does not determine which PTF to use for a new application.
 
 To obtain individual predictions, use this call **instead of** the previous evaluation call, on the unevaluated portfolio:
 
@@ -209,9 +207,7 @@ To obtain individual predictions, use this call **instead of** the previous eval
 ptfs, predictions = ptf.evaluate_test(ptfs, test_set, return_predictions=True)
 ```
 
-Returns `(ptfs, predictions)`. The prediction DataFrame contains `candidate_id`, `row_index` (zero-based position in the test set), `group_id` if groups are used, `observed` and `predicted`. IDs match the evaluated table; prediction rows retain their original order.
-
-An evaluated portfolio cannot be evaluated again. Loading and calibration preserve IDs.
+The prediction DataFrame contains `candidate_id`, `row_index` (zero-based position in the test set), `group_id` if groups are used, `observed` and `predicted`.
 
 ## Save and load
 
@@ -399,7 +395,7 @@ predict(ptfs, X_new, *, candidate_id)
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `ptfs` | Required | Fitted portfolio (before or after test evaluation, or loaded from file). |
+| `ptfs` | Required | Evaluated portfolio, optionally loaded from file. |
 | `X_new` | Required | DataFrame of predictor values for new observations. |
 | `candidate_id` | Required | Identifier of the chosen PTF. |
 

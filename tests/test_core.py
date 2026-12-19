@@ -107,7 +107,7 @@ def training_inputs():
         "empty": [np.nan] * 8,
         "flag": [False, False, False, True, True, True, True, False],
         "y": [2., 1., 9., 4., 15., 8., 21., 30.],
-    })
+    }, index=[71, 8, 24, 3, 92, 15, 42, 6])
 
     settings = dict(
         target="y", groups="profile_id", n_trials=12,
@@ -337,7 +337,8 @@ def test_pooling(training_inputs):
     models = ptfs["models"]
     assert {tuple(sorted(p)) for p in portfolio.predictors} == expected
     assert len(portfolio) == len(expected)
-    assert set(models) == set(portfolio.candidate_id)
+    assert set(models) == {tuple(p) for p in portfolio.predictors}
+    assert "candidate_id" not in portfolio
 
     for row in portfolio.itertuples():
         trials = [
@@ -371,7 +372,7 @@ def test_pooling(training_inputs):
         model = ExtraTreesRegressor(**params, random_state=settings["model_seed"], n_jobs=1)
         model.fit(X_train, train.y)
         np.testing.assert_array_equal(
-            models[row.candidate_id].predict(test[row.predictors]),
+            models[tuple(row.predictors)].predict(test[row.predictors]),
             model.predict(X_test),
         )
 
@@ -505,9 +506,9 @@ def test_finalization(monkeypatch, degradation):
     study = optuna.create_study(directions=template.directions)
     study.set_user_attr("inputs", template.user_attrs["inputs"])
     for option, predictors, rmse in [
-        ("x", ["sand"], 2.),
         ("xy", ["sand", "clay"], 1.),
         ("y", ["clay"], 3.),
+        ("x", ["sand"], 2.),
     ]:
         study.add_trial(optuna.trial.create_trial(
             values=[rmse, -100., len(predictors)],
@@ -542,14 +543,105 @@ def test_finalization(monkeypatch, degradation):
     row = portfolio.iloc[0]
     assert row.RMSE_cv == 0.5
     assert row.best_params == {"n_estimators": 3}
-    assert set(models) == {row.candidate_id}
-    assert models[row.candidate_id].get_params()["model__n_estimators"] == 3
+
+    key = tuple(row.predictors)
+    assert set(models) == {key}
+    assert models[key].get_params()["model__n_estimators"] == 3
+
+    assert "candidate_id" not in portfolio
+    assert "candidate_id" not in evaluated
+    assert "in_final_portfolio" not in portfolio
 
     assert len(evaluated) == 2
+    assert evaluated.loc[evaluated.in_final_portfolio, "predictors"].tolist() == [["sand"]]
+
     excluded = evaluated.loc[~evaluated.in_final_portfolio].iloc[0]
     assert excluded.predictors == ["sand", "clay"]
     assert excluded.best_params == {"n_estimators": 2}
     assert excluded.RMSE_cv == 1.
+
+    default_ptfs = ptf.finalize_ptfs(train, studies=[study], hpo_trials=2)
+    pd.testing.assert_frame_equal(default_ptfs["portfolio"], portfolio, check_exact=True)
+    assert set(default_ptfs["models"]) == set(models)
+
+    X = train[row.predictors]
+    np.testing.assert_array_equal(
+        default_ptfs["models"][key].predict(X),
+        models[key].predict(X),
+    )
+
+
+@pytest.mark.parametrize("n_ptfs,width", [(1, 2), (99, 2), (100, 3)])
+def test_candidate_numbering(n_ptfs, width):
+    names = [f"x{i}" for i in range(n_ptfs)]
+    table = pd.DataFrame({
+        "target": "y", "learner": "custom",
+        "predictors": [[name] for name in names],
+        "p": 1, "A_train": 100., "RMSE_cv": 1.,
+    })
+    models = {(name,): Mock(predict=Mock(return_value=np.zeros(2))) for name in names}
+    ptfs = {
+        "portfolio": table, "models": models,
+        "inputs": {"target": "y", "groups": None}, "train_groups": None,
+    }
+    test = pd.DataFrame({name: [0., 1.] for name in names}).assign(y=[0., 2.])
+
+    evaluated = ptf.evaluate_test(ptfs, test)
+    assert evaluated["portfolio"].candidate_id.tolist() == [
+        f"PTF{i:0{width}d}" for i in range(1, n_ptfs + 1)
+    ]
+
+
+def test_candidate_associations():
+    table = pd.DataFrame({
+        "target": "y", "learner": "custom",
+        "predictors": [["b", "c"], ["z", "a"], ["e"], ["d"], ["c"], ["b"], ["h", "f"]],
+        "p": [2, 2, 1, 1, 1, 1, 2], "A_train": [100., 100., 90., 90., 80., 100., 100.],
+        "RMSE_cv": np.arange(7, dtype=float),
+    }, index=[21, 4, 91, 16, 5, 51, 10])
+    test = pd.DataFrame({name: [0., 1., 2.] for name in "abcdefhz"}, index=[71, 8, 24])
+    test["y"] = [0., 2., 1.]
+
+    # The first five models have distinct predictions and the same RMSE.
+    errors = [
+        [1, 1, 1], [1, 1, -1], [1, -1, 1], [-1, 1, 1], [-1, -1, -1],
+        [0.8734] * 3, [0.8733] * 3,
+    ]
+
+    models = {}
+    for names, error in zip(table.predictors, errors):
+        model = Mock()
+        model.predict.return_value = test.y.to_numpy() + error
+        models[tuple(names)] = model
+
+    ptfs = {
+        "portfolio": table, "models": models,
+        "inputs": {"target": "y", "groups": None}, "train_groups": None,
+    }
+    evaluated, predictions = ptf.evaluate_test(ptfs, test, return_predictions=True)
+
+    # Rank by unrounded RMSE, then p, decreasing availability and sorted names.
+    expected = {
+        ("h", "f"): "PTF01",
+        ("b",): "PTF02",
+        ("d",): "PTF03",
+        ("e",): "PTF04",
+        ("c",): "PTF05",
+        ("z", "a"): "PTF06",
+        ("b", "c"): "PTF07",
+    }
+    portfolio = evaluated["portfolio"]
+    assert portfolio.predictors.map(tuple).tolist() == list(expected)
+    assert portfolio.candidate_id.tolist() == list(expected.values())
+
+    for key, candidate_id in expected.items():
+        assert evaluated["models"][candidate_id] is models[key]
+        pd.testing.assert_frame_equal(models[key].predict.call_args.args[0], test[list(key)])
+        part = predictions.loc[predictions.candidate_id == candidate_id]
+        np.testing.assert_array_equal(part.predicted, models[key].predict.return_value)
+
+    ids = [expected[tuple(names)] for names in table.predictors]
+    np.testing.assert_array_equal(predictions.candidate_id, np.repeat(ids, len(test)))
 
 
 def test_evaluation_and_export(training_inputs, finalized, tmp_path, monkeypatch):
@@ -569,15 +661,18 @@ def test_evaluation_and_export(training_inputs, finalized, tmp_path, monkeypatch
     )
 
     scores = evaluated["portfolio"].set_index("candidate_id")
-    original_ids = dict(zip(portfolio.predictors.map(tuple), portfolio.candidate_id))
     observed = test_set.y.to_numpy()
     assert len(predictions) == len(portfolio) * len(test_set)
 
+    ids = {}
+
     for row in evaluated["portfolio"].itertuples():
-        original_id = original_ids[tuple(row.predictors)]
-        assert evaluated["models"][row.candidate_id] is models[original_id]
-        assert without_predictions["models"][row.candidate_id] is models[original_id]
-        expected = models[original_id].predict(test_set[row.predictors])
+        key = tuple(row.predictors)
+        ids[key] = row.candidate_id
+
+        assert evaluated["models"][row.candidate_id] is models[key]
+        assert without_predictions["models"][row.candidate_id] is models[key]
+        expected = models[key].predict(test_set[row.predictors])
         part = predictions.loc[predictions.candidate_id == row.candidate_id]
         np.testing.assert_array_equal(part.predicted, expected)
         np.testing.assert_array_equal(part.observed, observed)
@@ -592,12 +687,12 @@ def test_evaluation_and_export(training_inputs, finalized, tmp_path, monkeypatch
         assert score.n_rows == len(test_set)
         assert score.n_independent_units == test_set.profile_id.nunique()
 
-    # Match PTFs by predictors because test evaluation changes their IDs.
-    construction = evaluated["portfolio"][portfolio.columns].copy()
-    construction["candidate_id"] = construction.predictors.map(lambda names: original_ids[tuple(names)])
-    pd.testing.assert_frame_equal(
-        construction.sort_values("candidate_id", ignore_index=True), portfolio, check_exact=True
-    )
+    # Restore the original portfolio order after ranking by test RMSE.
+    order = [ids[tuple(names)] for names in portfolio.predictors]
+    construction = scores.loc[order, portfolio.columns].reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(construction, portfolio, check_exact=True)
+    np.testing.assert_array_equal(predictions.candidate_id, np.repeat(order, len(test_set)))
     pd.testing.assert_frame_equal(finalized["portfolio"], portfolio, check_exact=True)
 
     columns = [

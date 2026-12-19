@@ -21,6 +21,12 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder
 
 
+_PORTFOLIO_COLUMNS = [
+    "candidate_id", "target", "learner", "predictors",
+    "p", "A_train", "RMSE_test",
+]
+
+
 def _finite(values):
     """Convert numeric predictors to float64 and replace infinities with NaN."""
     return values.astype(np.float64).replace([np.inf, -np.inf], np.nan)
@@ -540,6 +546,22 @@ def _pareto(table, rmse):
     return table.loc[keep]
 
 
+def _rank(table, rmse):
+    """Rank PTFs by RMSE, breaking ties by predictor count, availability and predictor names."""
+
+    def sort_key(column):
+        if column.name == "predictors":
+            return column.map(lambda names: tuple(sorted(names)))
+        return column
+
+    return table.sort_values(
+        [rmse, "p", "A_train", "predictors"],
+        ascending=[True, True, False, True],
+        key=sort_key,
+        ignore_index=True,
+    )
+
+
 def finalize_ptfs(
     train_set, *, studies, hpo_trials=None, tuning_seed=0, learner=None,
     n_startup_trials=20, n_ei_candidates=64, multivariate=True, group=True,
@@ -559,6 +581,7 @@ def finalize_ptfs(
         Number of tuning trials per initial Pareto configuration.
         Zero skips retuning. Ignored if the hyperparameter space is empty.
     tuning_seed : int or None
+        Random seed for hyperparameter tuning.
     learner : str, sklearn-compatible estimator or None
         Inferred from the studies for built-in learners.
         For custom learners, supply the original estimator or pipeline.
@@ -568,7 +591,8 @@ def finalize_ptfs(
         Number of candidates considered by TPE at each sampling step.
     multivariate : bool
     group : bool
-        Optuna space decomposition, requiring multivariate; not CV groups.
+        Enable grouped search-space decomposition in TPE.
+        Requires multivariate=True.
     cv_folds : int or None
         Number of folds for retuning. None reuses the search fold count.
     return_evaluated : bool
@@ -579,19 +603,24 @@ def finalize_ptfs(
     Returns
     -------
     dict or tuple[dict, pd.DataFrame]
-        Fitted PTF portfolio. If return_evaluated=True, also return
-        the table of all initial Pareto configurations.
-        Candidate IDs are provisional until test evaluation.
+        Fitted PTF portfolio.
+
+        If return_evaluated=True, also return all initial Pareto
+        configurations and indicate which ones belong to the final portfolio.
     """
+    def settings_without_seed(study):
+        inputs = study.user_attrs["inputs"]
+        return {key: value for key, value in inputs.items() if key != "seed"}
+
     studies = sorted(studies, key=lambda study: study.user_attrs["inputs"]["seed"])
-    settings = {key: value for key, value in studies[0].user_attrs["inputs"].items() if key != "seed"}
+    settings = settings_without_seed(studies[0])
+
     if settings["search"] != "joint_tpe":
         raise ValueError("Studies must come from search_ptfs")
 
     all_trials = []
     for study in studies:
-        inputs = study.user_attrs["inputs"]
-        if {key: value for key, value in inputs.items() if key != "seed"} != settings:
+        if settings_without_seed(study) != settings:
             raise ValueError("Studies must have compatible search settings")
 
         trials = study.get_trials(deepcopy=False)
@@ -665,10 +694,14 @@ def finalize_ptfs(
             for row in evaluated.itertuples()
         )
 
-        for (index, row), result in zip(evaluated.iterrows(), results):
+        folds_changed = folds != settings["cv_folds"]
+
+        for index, result in zip(evaluated.index, results):
             evaluated.at[index, "tuning_trials"] = result["trials"]
             evaluated.at[index, "tuning_best_trial"] = result["best_trial"]
-            if folds != settings["cv_folds"] or result["rmse"] < row.RMSE_mo:
+
+            # RMSE values from different CV splits are not directly comparable.
+            if folds_changed or result["rmse"] < evaluated.at[index, "RMSE_mo"]:
                 evaluated.at[index, "RMSE_cv"] = result["rmse"]
                 evaluated.at[index, "best_params"] = result["best_params"]
 
@@ -679,19 +712,12 @@ def finalize_ptfs(
             n_ei_candidates=n_ei_candidates, multivariate=multivariate, group=group,
         )
 
-    # Number final portfolio members first, by increasing CV RMSE.
-    evaluated["in_final_portfolio"] = evaluated.index.isin(_pareto(evaluated, "RMSE_cv").index)
-    ranked = evaluated.sort_values(
-        ["in_final_portfolio", "RMSE_cv", "p", "A_train", "predictors"],
-        ascending=[False, True, True, False, True], kind="stable",
-        key=lambda values: values.map(lambda names: tuple(sorted(names)))
-        if values.name == "predictors" else values,
-    )
-    width = max(2, len(str(len(evaluated))))
-    ranked.insert(0, "candidate_id", [f"PTF{number:0{width}d}" for number in range(1, len(ranked) + 1)])
-    # Assign IDs without changing the original row order.
-    evaluated.insert(0, "candidate_id", ranked.candidate_id)
-    table = ranked.loc[ranked.in_final_portfolio].drop(columns="in_final_portfolio").reset_index(drop=True)
+    # Update the Pareto front after hyperparameter tuning.
+    table = _pareto(evaluated, "RMSE_cv")
+    if return_evaluated:
+        evaluated["in_final_portfolio"] = evaluated.index.isin(table.index)
+
+    table = _rank(table, "RMSE_cv")
 
     models = {}
     for row in table.itertuples():
@@ -701,7 +727,7 @@ def finalize_ptfs(
         model = _build_estimator(learner, settings["model_seed"])
         model.set_params(**params)
         model.fit(train_set[row.predictors], train_set[target])
-        models[row.candidate_id] = model
+        models[tuple(row.predictors)] = model
 
     ptfs = {
         "portfolio": table,
@@ -721,22 +747,21 @@ def evaluate_test(ptfs, test_set, *, return_predictions=False):
     Evaluate all fitted PTFs on the same independent test set,
     without refitting or changing portfolio membership.
 
-    PTF IDs are assigned by increasing test RMSE.
-
     Parameters
     ----------
     ptfs : dict
-        Unevaluated portfolio returned by finalize_ptfs.
+        Portfolio returned by finalize_ptfs.
     test_set : pd.DataFrame
-        Test observations with observed target values.
+        Test data with observed target values.
     return_predictions : bool
         Also return individual predictions.
 
     Returns
     -------
     dict or tuple[dict, pd.DataFrame]
-        Evaluated portfolio. If return_predictions=True,
-        also return a DataFrame of test predictions.
+        Evaluated portfolio with PTF identifiers and test performance metrics.
+        If return_predictions=True, also return a DataFrame of observations
+        and predictions for each PTF.
     """
     if "RMSE_test" in ptfs["portfolio"]:
         raise ValueError("The portfolio has already been evaluated")
@@ -761,18 +786,19 @@ def evaluate_test(ptfs, test_set, *, return_predictions=False):
     n_units = n_rows if groups is None else units.nunique()
 
     metrics = []
-    predictions = []
 
     if return_predictions:
-        identity = {"row_index": np.arange(n_rows)}
+        predictions = {}
+        observation_ids = {"row_index": np.arange(n_rows)}
 
         if groups is not None:
-            identity["group_id"] = units.reset_index(drop=True)
+            observation_ids["group_id"] = units.reset_index(drop=True)
 
     for row in table.itertuples():
-        predicted = predict(
-            ptfs, test_set[row.predictors], candidate_id=row.candidate_id
-        ).to_numpy(dtype=float)
+        key = tuple(row.predictors)
+        model = ptfs["models"][key]
+        X = test_set[row.predictors]
+        predicted = _predict(model, X, row).to_numpy(dtype=float)
 
         metrics.append({
             "RMSE_test": root_mean_squared_error(observed, predicted),
@@ -783,35 +809,34 @@ def evaluate_test(ptfs, test_set, *, return_predictions=False):
         })
 
         if return_predictions:
-            predictions.append(pd.DataFrame({
-                "candidate_id": row.candidate_id,
-                **identity,
+            predictions[key] = pd.DataFrame({
+                **observation_ids,
                 "observed": observed,
                 "predicted": predicted,
-            }))
+            })
 
     metrics = pd.DataFrame(metrics, index=table.index)
     table[metrics.columns] = metrics
 
-    # Number PTFs by increasing test RMSE.
-    table = table.sort_values(
-        ["RMSE_test", "p", "A_train", "predictors"],
-        ascending=[True, True, False, True], kind="stable", ignore_index=True,
-        key=lambda values: values.map(lambda names: tuple(sorted(names)))
-        if values.name == "predictors" else values,
-    )
-    candidate_ids = dict(zip(table.candidate_id, sorted(table.candidate_id)))
-    # Apply the new IDs to the table, models and predictions.
-    table["candidate_id"] = table.candidate_id.map(candidate_ids)
-    models = {new: ptfs["models"][old] for old, new in candidate_ids.items()}
+    # Assign PTF identifiers by increasing test RMSE.
+    table = _rank(table, "RMSE_test")
+    width = max(2, len(str(len(table))))
+    ids = [f"PTF{i:0{width}d}" for i in range(1, len(table) + 1)]
+    table.insert(0, "candidate_id", ids)
 
-    for frame in predictions:
-        frame["candidate_id"] = frame.candidate_id.map(candidate_ids)
+    # Associate each identifier with its model and predictions.
+    models = {}
+    for row in table.itertuples():
+        key = tuple(row.predictors)
+        models[row.candidate_id] = ptfs["models"][key]
+
+        if return_predictions:
+            predictions[key].insert(0, "candidate_id", row.candidate_id)
 
     result = {**ptfs, "portfolio": table, "models": models}
 
     if return_predictions:
-        return result, pd.concat(predictions, ignore_index=True)
+        return result, pd.concat(predictions.values(), ignore_index=True)
 
     return result
 
@@ -831,26 +856,24 @@ def save_portfolio(ptfs, path):
     -------
     None
     """
-    columns = [
-        "candidate_id", "target", "learner", "predictors",
-        "p", "A_train", "RMSE_test",
-    ]
-    table = ptfs["portfolio"][columns]
+    table = ptfs["portfolio"][_PORTFOLIO_COLUMNS]
+
     if not np.isfinite(table.RMSE_test).all():
         raise ValueError("Expected finite test RMSE")
 
+    data = {"portfolio": table, "models": ptfs["models"]}
     suffix = Path(path).suffix
 
     if suffix == ".joblib":
-        joblib.dump({"portfolio": table, "models": ptfs["models"]}, path, compress=3)
+        joblib.dump(data, path, compress=3)
+
     elif suffix == ".skops":
         import skops.io as sio
         from zipfile import ZIP_DEFLATED
 
-        sio.dump(
-            {"portfolio": table.to_dict("records"), "models": ptfs["models"]},
-            path, compression=ZIP_DEFLATED, compresslevel=3,
-        )
+        data["portfolio"] = table.to_dict("records")
+        sio.dump(data, path, compression=ZIP_DEFLATED, compresslevel=3)
+
     else:
         raise ValueError("Expected a .joblib or .skops file")
 
@@ -901,7 +924,7 @@ def predict(ptfs, X_new, *, candidate_id):
     Parameters
     ----------
     ptfs : dict
-        Portfolio and its fitted models.
+        Evaluated or loaded portfolio and its fitted models.
     X_new : pd.DataFrame
         Predictor values for new observations.
     candidate_id : str
@@ -912,23 +935,28 @@ def predict(ptfs, X_new, *, candidate_id):
     pd.Series
         Predictions with the original index and target name.
     """
-    table = ptfs["portfolio"].set_index("candidate_id")
+    row = ptfs["portfolio"].set_index("candidate_id").loc[candidate_id]
+    model = ptfs["models"][candidate_id]
 
-    predictors = table.at[candidate_id, "predictors"]
+    return _predict(model, X_new, row)
 
+
+def _predict(model, X_new, row):
+    predictors = row.predictors
     missing = [name for name in predictors if name not in X_new]
     inputs = X_new.reindex(columns=predictors)
-    model = ptfs["models"][candidate_id]
 
     if missing:
         warnings.warn(
             f"Missing predictor columns filled with NA: {missing}",
-            UserWarning, stacklevel=2,
+            UserWarning, stacklevel=3,
         )
 
-    if table.at[candidate_id, "learner"] == "lightgbm":
+    if row.learner == "lightgbm":
         # Restore the categorical type of entirely missing predictors.
-        categorical = model.named_steps["model"].booster_.params.get("categorical_column", [])
+        booster = model.named_steps["model"].booster_
+        categorical = booster.params.get("categorical_column", [])
+
         for position in categorical:
             name = predictors[position]
             if inputs[name].isna().all():
@@ -940,10 +968,7 @@ def predict(ptfs, X_new, *, candidate_id):
     if not np.isfinite(predictions).all():
         raise ValueError("Predictions must be finite")
 
-    return pd.Series(
-        predictions.ravel(), index=X_new.index,
-        name=table.at[candidate_id, "target"],
-    )
+    return pd.Series(predictions.ravel(), index=X_new.index, name=row.target)
 
 
 def portfolio(ptfs, X=None, y=None):
@@ -969,9 +994,7 @@ def portfolio(ptfs, X=None, y=None):
         Portfolio table with application availability and
         calibration RMSE when requested.
     """
-    columns = ["candidate_id", "target", "learner", "predictors", "p",
-               "A_train", "RMSE_test"]
-    table = ptfs["portfolio"][columns].sort_values(
+    table = ptfs["portfolio"][_PORTFOLIO_COLUMNS].sort_values(
         "candidate_id", kind="stable", ignore_index=True,
     )
     table["predictors"] = table.predictors.map(list)
