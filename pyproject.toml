@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ptf-builder"
 version = "1.0.0"
-description = "Building portfolios of pedotransfer functions using multi-objective optimization"
+description = "Building pedotransfer functions using multi-objective optimization"
 readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
